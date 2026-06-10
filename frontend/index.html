@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scribble</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="center-wrap">
+    <div class="card" id="login-card">
+      <h1 class="logo">✏️ Scribble</h1>
+      <p class="subtitle">Draw. Guess. Win.</p>
+
+      <div class="form-group">
+        <label for="username">Username</label>
+        <input id="username" type="text" placeholder="Enter username" maxlength="20" autocomplete="off" />
+      </div>
+
+      <div class="avatar-row">
+        <label>Avatar Color</label>
+        <input id="avatar-color" type="color" value="#4F46E5" />
+      </div>
+
+      <button id="play-btn" class="btn btn-primary btn-full">Play</button>
+      <p id="login-error" class="error-msg hidden"></p>
+    </div>
+  </div>
+
+  <script>
+    const API = 'http://localhost:5000/api/v1';
+
+    document.getElementById('play-btn').addEventListener('click', async () => {
+      const username = document.getElementById('username').value.trim();
+      const color = document.getElementById('avatar-color').value;
+      const errEl = document.getElementById('login-error');
+
+      if (!username || username.length < 2) {
+        errEl.textContent = 'Username must be at least 2 characters.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      errEl.classList.add('hidden');
+      document.getElementById('play-btn').disabled = true;
+
+      try {
+        const res = await fetch(`${API}/users/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, avatarDetails: { color, face: 'default', hat: 'none', accessory: 'none' } }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Registration failed.');
+
+        sessionStorage.setItem('userId', data.user.userId);
+        sessionStorage.setItem('username', data.user.username);
+        sessionStorage.setItem('avatarColor', color);
+        window.location.href = 'lobby.html';
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+        document.getElementById('play-btn').disabled = false;
+      }
+    });
+
+    document.getElementById('username').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('play-btn').click();
+    });
+  </script>
+</body>
+</html>

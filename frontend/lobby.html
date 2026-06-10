@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scribble – Lobby</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <span class="logo-sm">✏️ Scribble</span>
+    <span id="header-user" class="header-user"></span>
+    <button id="logout-btn" class="btn btn-ghost btn-sm">Log out</button>
+  </header>
+
+  <main class="lobby-wrap">
+    <div class="lobby-actions">
+      <h2>Rooms</h2>
+      <button id="create-room-btn" class="btn btn-primary">+ Create Room</button>
+    </div>
+
+    <div id="room-list" class="room-list">
+      <p class="muted">Loading rooms…</p>
+    </div>
+
+    <button id="refresh-btn" class="btn btn-ghost btn-sm mt-sm">↻ Refresh</button>
+    <p id="lobby-error" class="error-msg hidden"></p>
+  </main>
+
+  <script>
+    const API = 'http://localhost:5000/api/v1';
+    const userId = sessionStorage.getItem('userId');
+    const username = sessionStorage.getItem('username');
+
+    if (!userId) window.location.href = 'index.html';
+
+    document.getElementById('header-user').textContent = `👤 ${username}`;
+
+    document.getElementById('logout-btn').addEventListener('click', () => {
+      sessionStorage.clear();
+      window.location.href = 'index.html';
+    });
+
+    async function loadRooms() {
+      const listEl = document.getElementById('room-list');
+      const errEl = document.getElementById('lobby-error');
+      try {
+        const res = await fetch(`${API}/rooms`);
+        const rooms = await res.json();
+        if (!res.ok) throw new Error(rooms.message || 'Failed to fetch rooms.');
+        errEl.classList.add('hidden');
+
+        if (!rooms.length) {
+          listEl.innerHTML = '<p class="muted">No rooms available. Create one!</p>';
+          return;
+        }
+
+        listEl.innerHTML = rooms.map(r => {
+          const count = r.players?.length ?? 0;
+          const full = count >= r.maxPlayers;
+          return `
+            <div class="room-card ${full ? 'room-full' : ''}">
+              <div class="room-info">
+                <span class="room-id">${r.roomId}</span>
+                <span class="room-meta">${count}/${r.maxPlayers} players · ${r.settings?.rounds ?? '?'} rounds</span>
+              </div>
+              <button class="btn btn-secondary btn-sm"
+                onclick="joinRoom('${r.roomId}')"
+                ${full ? 'disabled' : ''}>
+                ${full ? 'Full' : 'Join'}
+              </button>
+            </div>`;
+        }).join('');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    async function joinRoom(roomId) {
+      const errEl = document.getElementById('lobby-error');
+      try {
+        const res = await fetch(`${API}/rooms/${roomId}/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Failed to join room.');
+        sessionStorage.setItem('roomId', roomId);
+        window.location.href = 'room.html';
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      }
+    }
+
+    document.getElementById('create-room-btn').addEventListener('click', async () => {
+      const errEl = document.getElementById('lobby-error');
+      try {
+        const res = await fetch(`${API}/rooms`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Failed to create room.');
+        sessionStorage.setItem('roomId', data.room.roomId);
+        window.location.href = 'room.html';
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      }
+    });
+
+    document.getElementById('refresh-btn').addEventListener('click', loadRooms);
+
+    loadRooms();
+  </script>
+</body>
+</html>

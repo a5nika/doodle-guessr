@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scribble – Game</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <span class="logo-sm">✏️ Scribble</span>
+    <span id="round-label" class="header-user">Round 1/?</span>
+    <span id="timer-display" class="timer">--s</span>
+  </header>
+
+  <main class="game-wrap">
+    <!-- Left: Scoreboard -->
+    <aside class="game-aside left-aside">
+      <div class="card">
+        <h3>Scores</h3>
+        <ul id="score-list" class="score-list"></ul>
+      </div>
+    </aside>
+
+    <!-- Center: Canvas + controls -->
+    <section class="game-center">
+      <div id="status-bar" class="status-bar">
+        <span id="drawer-label">Waiting…</span>
+        <span id="word-hint" class="word-hint"></span>
+      </div>
+
+      <!-- Word selection overlay -->
+      <div id="word-choice-overlay" class="overlay hidden">
+        <div class="card overlay-card">
+          <h3>Choose a word to draw</h3>
+          <div id="word-choices" class="word-choices"></div>
+        </div>
+      </div>
+
+      <div class="canvas-wrapper">
+        <canvas id="draw-canvas" width="800" height="500"></canvas>
+      </div>
+
+      <!-- Drawing tools (visible only to drawer) -->
+      <div id="draw-tools" class="draw-tools hidden">
+        <input id="color-picker" type="color" value="#000000" title="Color" />
+        <input id="brush-size" type="range" min="2" max="30" value="6" title="Brush size" />
+        <button class="tool-btn" id="eraser-btn" title="Eraser">⬜ Eraser</button>
+        <button class="tool-btn" id="clear-btn" title="Clear">🗑 Clear</button>
+      </div>
+    </section>
+
+    <!-- Right: Chat -->
+    <aside class="game-aside right-aside">
+      <div class="card chat-card">
+        <h3>Chat / Guess</h3>
+        <div id="game-chat" class="chat-messages"></div>
+        <div class="chat-input-row">
+          <input id="guess-input" type="text" placeholder="Type guess or chat…" maxlength="100" autocomplete="off" />
+          <button id="guess-send-btn" class="btn btn-secondary btn-sm">Send</button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Round Over overlay -->
+  <div id="round-over-overlay" class="overlay hidden">
+    <div class="card overlay-card">
+      <h3>Round Over!</h3>
+      <p id="round-word-reveal"></p>
+      <ul id="round-scores" class="score-list"></ul>
+      <p class="muted" id="next-round-msg">Next round starting…</p>
+    </div>
+  </div>
+
+  <!-- Game Over overlay -->
+  <div id="game-over-overlay" class="overlay hidden">
+    <div class="card overlay-card">
+      <h3>🏆 Game Over!</h3>
+      <ul id="final-scores" class="score-list"></ul>
+      <button id="back-lobby-btn" class="btn btn-primary mt-sm">Back to Lobby</button>
+    </div>
+  </div>
+
+  <script>
+    const SOCKET_URL = 'http://localhost:5000';
+    const userId = sessionStorage.getItem('userId');
+    const username = sessionStorage.getItem('username');
+    const roomId = sessionStorage.getItem('roomId');
+
+    if (!userId || !roomId) window.location.href = 'index.html';
+
+    // ── State ────────────────────────────────────────────────────────────────
+    let isDrawer = false;
+    let currentRoundId = null;
+    let isErasing = false;
+    let drawing = false;
+    let socket;
+
+    // ── Canvas ───────────────────────────────────────────────────────────────
+    const canvas = document.getElementById('draw-canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    function getPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      const src = e.touches ? e.touches[0] : e;
+      return {
+        x: (src.clientX - rect.left) * scaleX,
+        y: (src.clientY - rect.top) * scaleY,
+      };
+    }
+
+    function emitDraw(action) {
+      if (!isDrawer) return;
+      socket.emit('drawingAction', {
+        roomId, roundId: currentRoundId,
+        action,
+        vectorTimestamp: {}, clientTimestamp: Date.now(),
+      });
+    }
+
+    canvas.addEventListener('mousedown', (e) => {
+      if (!isDrawer) return;
+      drawing = true;
+      const { x, y } = getPos(e);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      emitDraw({ type: 'start', x, y, color: currentColor(), size: currentSize(), erasing: isErasing });
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+      if (!drawing || !isDrawer) return;
+      const { x, y } = getPos(e);
+      ctx.strokeStyle = isErasing ? '#ffffff' : currentColor();
+      ctx.lineWidth = currentSize();
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      emitDraw({ type: 'move', x, y });
+    });
+
+    canvas.addEventListener('mouseup', () => { drawing = false; emitDraw({ type: 'end' }); });
+    canvas.addEventListener('mouseleave', () => { drawing = false; });
+
+    function applyRemoteAction(action) {
+      if (action.type === 'start') {
+        ctx.beginPath();
+        ctx.moveTo(action.x, action.y);
+        ctx.strokeStyle = action.erasing ? '#ffffff' : (action.color || '#000');
+        ctx.lineWidth = action.size || 6;
+      } else if (action.type === 'move') {
+        ctx.lineTo(action.x, action.y);
+        ctx.stroke();
+      } else if (action.type === 'clear') {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    }
+
+    function currentColor() { return document.getElementById('color-picker').value; }
+    function currentSize() { return parseInt(document.getElementById('brush-size').value); }
+
+    document.getElementById('eraser-btn').addEventListener('click', () => {
+      isErasing = !isErasing;
+      document.getElementById('eraser-btn').classList.toggle('active', isErasing);
+    });
+
+    document.getElementById('clear-btn').addEventListener('click', () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      emitDraw({ type: 'clear' });
+    });
+
+    // ── Socket ───────────────────────────────────────────────────────────────
+    function initSocket() {
+      socket = io(SOCKET_URL, { auth: { userId } });
+
+      socket.on('connect', () => {
+        socket.emit('joinRoom', { roomId }, (ack) => {
+          if (ack?.error) return;
+          const d = ack?.data;
+          if (d?.scores) renderScores(Object.entries(d.scores).map(([uname, score]) => ({ username: uname, score })));
+        });
+      });
+
+      socket.on('gameStarted', ({ settings, players, playerDrawOrder }) => {
+        document.getElementById('round-label').textContent = `Round 1/${settings.rounds}`;
+      });
+
+      socket.on('newRoundStarting', ({ currentRoundNumber, totalRounds, drawer, drawTime, currentRoundId: rid }) => {
+        currentRoundId = rid;
+        setDrawer(drawer.userId === userId, drawer.username);
+        document.getElementById('round-label').textContent = `Round ${currentRoundNumber}/${totalRounds}`;
+        document.getElementById('word-hint').textContent = '';
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        document.getElementById('round-over-overlay').classList.add('hidden');
+        appendChat(`Round ${currentRoundNumber} — ${drawer.username} is drawing.`, 'system');
+      });
+
+      socket.on('yourTurnToDraw', ({ wordChoices }) => {
+        isDrawer = true;
+        setDrawer(true, username);
+        showWordChoices(wordChoices);
+      });
+
+      socket.on('drawingPhaseStarted', ({ drawerId, wordHint, drawTime, currentRoundId: rid, wordToGuess }) => {
+        currentRoundId = rid;
+        document.getElementById('word-choice-overlay').classList.add('hidden');
+        document.getElementById('word-hint').textContent = wordHint;
+        // Drawer sees the actual word
+        if (isDrawer) {
+          document.getElementById('word-hint').textContent = wordToGuess;
+        }
+        startTimer(drawTime);
+        appendChat('Drawing phase started!', 'system');
+      });
+
+      socket.on('gameTimerUpdate', ({ timeLeftInRound }) => {
+        document.getElementById('timer-display').textContent = `${timeLeftInRound}s`;
+      });
+
+      socket.on('newDrawingAction', ({ action }) => {
+        if (!isDrawer) applyRemoteAction(action);
+      });
+
+      socket.on('playerGuessed', ({ username: uname, guess, isCorrect, pointsAwarded }) => {
+        if (isCorrect) appendChat(`✅ ${uname} guessed correctly! +${pointsAwarded}`, 'correct');
+        else appendChat(`${uname}: ${guess}`, 'player');
+      });
+
+      socket.on('roundOver', ({ word, reason, scores }) => {
+        clearTimer();
+        document.getElementById('round-word-reveal').textContent = `The word was: ${word}`;
+        renderRoundScores(scores);
+        document.getElementById('round-over-overlay').classList.remove('hidden');
+        isDrawer = false;
+        document.getElementById('draw-tools').classList.add('hidden');
+      });
+
+      socket.on('gameOver', ({ finalScores, reason }) => {
+        clearTimer();
+        renderFinalScores(finalScores);
+        document.getElementById('round-over-overlay').classList.add('hidden');
+        document.getElementById('game-over-overlay').classList.remove('hidden');
+      });
+
+      socket.on('newChatMessage', ({ username: uname, message }) => {
+        appendChat(`${uname}: ${message}`, 'player');
+      });
+
+      socket.on('playerLeftMidGame', ({ userId: uid }) => {
+        appendChat(`A player left the game.`, 'system');
+      });
+    }
+
+    // ── UI Helpers ────────────────────────────────────────────────────────────
+    let timerInterval;
+    function startTimer(seconds) {
+      clearTimer();
+      let left = seconds;
+      document.getElementById('timer-display').textContent = `${left}s`;
+      timerInterval = setInterval(() => {
+        left--;
+        document.getElementById('timer-display').textContent = `${Math.max(0, left)}s`;
+        if (left <= 0) clearTimer();
+      }, 1000);
+    }
+    function clearTimer() {
+      clearInterval(timerInterval);
+    }
+
+    function setDrawer(amIDrawer, drawerName) {
+      isDrawer = amIDrawer;
+      document.getElementById('drawer-label').textContent = amIDrawer ? '🖊 You are drawing!' : `🖊 ${drawerName} is drawing`;
+      document.getElementById('draw-tools').classList.toggle('hidden', !amIDrawer);
+      canvas.style.cursor = amIDrawer ? 'crosshair' : 'default';
+      document.getElementById('guess-input').placeholder = amIDrawer ? 'You are drawing…' : 'Type your guess…';
+      document.getElementById('guess-input').disabled = amIDrawer;
+    }
+
+    function showWordChoices(words) {
+      const container = document.getElementById('word-choices');
+      container.innerHTML = words.map(w =>
+        `<button class="btn btn-secondary word-choice-btn" onclick="selectWord('${w}')">${w}</button>`
+      ).join('');
+      document.getElementById('word-choice-overlay').classList.remove('hidden');
+    }
+
+    window.selectWord = (word) => {
+      socket.emit('wordSelectedByDrawer', { roomId, word, vectorTimestamp: {}, clientTimestamp: Date.now() }, (ack) => {
+        if (ack?.error) appendChat(`Error: ${ack.error}`, 'system');
+      });
+      document.getElementById('word-choice-overlay').classList.add('hidden');
+    };
+
+    function renderScores(scores) {
+      document.getElementById('score-list').innerHTML = scores
+        .sort((a, b) => b.score - a.score)
+        .map((s, i) => `<li class="score-item"><span>${i + 1}. ${s.username}</span><span>${s.score}</span></li>`)
+        .join('');
+    }
+
+    function renderRoundScores(scores) {
+      document.getElementById('round-scores').innerHTML = scores
+        .map(s => `<li class="score-item"><span>${s.username}</span><span>${s.score}</span></li>`)
+        .join('');
+    }
+
+    function renderFinalScores(scores) {
+      document.getElementById('final-scores').innerHTML = scores
+        .map((s, i) => `<li class="score-item ${i === 0 ? 'winner' : ''}"><span>${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i+1}.`} ${s.username}</span><span>${s.score}</span></li>`)
+        .join('');
+    }
+
+    function appendChat(text, type = 'player') {
+      const el = document.getElementById('game-chat');
+      const msg = document.createElement('p');
+      msg.className = `chat-msg chat-${type}`;
+      msg.textContent = text;
+      el.appendChild(msg);
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function sendMessage() {
+      if (isDrawer) return;
+      const input = document.getElementById('guess-input');
+      const msg = input.value.trim();
+      if (!msg) return;
+      socket.emit('submitGuess', {
+        roomId, roundId: currentRoundId,
+        message: msg, vectorTimestamp: {}, clientTimestamp: Date.now(),
+      }, (result) => {
+        if (result?.error) appendChat(`Error: ${result.error}`, 'system');
+      });
+      input.value = '';
+    }
+
+    document.getElementById('guess-send-btn').addEventListener('click', sendMessage);
+    document.getElementById('guess-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') sendMessage();
+    });
+
+    document.getElementById('back-lobby-btn').addEventListener('click', () => {
+      sessionStorage.removeItem('roomId');
+      window.location.href = 'lobby.html';
+    });
+
+    initSocket();
+  </script>
+</body>
+</html>

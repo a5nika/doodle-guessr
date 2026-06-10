@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scribble – Room</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <span class="logo-sm">✏️ Scribble</span>
+    <span id="room-id-label" class="header-user muted"></span>
+    <button id="leave-btn" class="btn btn-ghost btn-sm">Leave</button>
+  </header>
+
+  <main class="room-wrap">
+    <div class="room-left">
+      <div class="card">
+        <h3>Players <span id="player-count" class="muted">(0)</span></h3>
+        <ul id="player-list" class="player-list"></ul>
+      </div>
+
+      <div id="settings-card" class="card hidden">
+        <h3>Settings</h3>
+        <div class="form-group">
+          <label>Rounds (1–10)</label>
+          <input id="set-rounds" type="number" min="1" max="10" value="3" />
+        </div>
+        <div class="form-group">
+          <label>Draw Time (30–180s)</label>
+          <input id="set-drawtime" type="number" min="30" max="180" value="90" />
+        </div>
+        <div class="form-group">
+          <label>Word Choices (2–5)</label>
+          <input id="set-wordoptions" type="number" min="2" max="5" value="3" />
+        </div>
+        <button id="save-settings-btn" class="btn btn-secondary btn-sm">Save</button>
+        <p id="settings-msg" class="muted hidden"></p>
+      </div>
+    </div>
+
+    <div class="room-right">
+      <div class="card room-status-card">
+        <p class="status-label">Status: <span id="room-status">waiting</span></p>
+        <p id="room-hint" class="muted">Waiting for players…</p>
+        <button id="start-btn" class="btn btn-primary btn-full hidden">Start Game</button>
+        <p id="room-error" class="error-msg hidden"></p>
+      </div>
+
+      <div class="card chat-card">
+        <div id="chat-messages" class="chat-messages"></div>
+        <div class="chat-input-row">
+          <input id="chat-input" type="text" placeholder="Chat…" maxlength="200" autocomplete="off" />
+          <button id="chat-send-btn" class="btn btn-secondary btn-sm">Send</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const API = 'http://localhost:5000/api/v1';
+    const SOCKET_URL = 'http://localhost:5000';
+    const userId = sessionStorage.getItem('userId');
+    const username = sessionStorage.getItem('username');
+    const roomId = sessionStorage.getItem('roomId');
+
+    if (!userId || !roomId) window.location.href = 'index.html';
+
+    document.getElementById('room-id-label').textContent = `Room: ${roomId}`;
+
+    let isCreator = false;
+    let socket;
+
+    // ── Socket ──────────────────────────────────────────────────────────────
+    function initSocket() {
+      socket = io(SOCKET_URL, { auth: { userId } });
+
+      socket.on('connect', () => {
+        socket.emit('joinRoom', { roomId }, (ack) => {
+          if (ack.error) return showError(ack.error);
+          const d = ack.data;
+          renderPlayers(d.roomDetails.players);
+          detectCreator(d.roomDetails.creatorId);
+          updateStatus(d.roomDetails.status);
+        });
+      });
+
+      socket.on('playerJoined', ({ players }) => renderPlayers(players));
+      socket.on('playerLeft', ({ players, newCreatorId }) => {
+        renderPlayers(players || []);
+        detectCreator(newCreatorId);
+      });
+      socket.on('playerReconnected', ({ userId: uid, username: uname }) => appendChat(`${uname} reconnected.`, 'system'));
+      socket.on('roomCreatorChanged', ({ newCreatorId, newCreatorUsername }) => {
+        detectCreator(newCreatorId);
+        appendChat(`${newCreatorUsername} is now the room creator.`, 'system');
+      });
+      socket.on('roomSettingsUpdated', ({ settings }) => {
+        document.getElementById('set-rounds').value = settings.rounds;
+        document.getElementById('set-drawtime').value = settings.drawTime;
+        document.getElementById('set-wordoptions').value = settings.wordOptions;
+        appendChat('Room settings updated.', 'system');
+      });
+      socket.on('newChatMessage', ({ username: uname, message, messageType }) => {
+        appendChat(`${uname}: ${message}`, messageType === 'system' ? 'system' : 'player');
+      });
+      socket.on('gameStarted', () => {
+        window.location.href = 'game.html';
+      });
+      socket.on('disconnect', () => appendChat('Disconnected from server.', 'system'));
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────────────────
+    function renderPlayers(players) {
+      const list = document.getElementById('player-list');
+      const countEl = document.getElementById('player-count');
+      countEl.textContent = `(${players.length})`;
+      list.innerHTML = players.map(p => `
+        <li class="player-item ${p.userId === userId ? 'me' : ''}">
+          <span class="avatar-dot" style="background:${p.avatar?.color || '#ccc'}"></span>
+          <span>${p.username}${p.isCreator ? ' 👑' : ''}</span>
+        </li>`).join('');
+    }
+
+    function detectCreator(creatorId) {
+      isCreator = String(creatorId) === String(userId);
+      document.getElementById('settings-card').classList.toggle('hidden', !isCreator);
+      document.getElementById('start-btn').classList.toggle('hidden', !isCreator);
+      document.getElementById('room-hint').textContent = isCreator
+        ? 'You are the room creator. Start the game when ready.'
+        : 'Waiting for the creator to start…';
+    }
+
+    function updateStatus(status) {
+      document.getElementById('room-status').textContent = status;
+      if (status === 'playing') window.location.href = 'game.html';
+    }
+
+    function appendChat(text, type = 'player') {
+      const el = document.getElementById('chat-messages');
+      const msg = document.createElement('p');
+      msg.className = `chat-msg chat-${type}`;
+      msg.textContent = text;
+      el.appendChild(msg);
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function showError(msg) {
+      const el = document.getElementById('room-error');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+
+    // ── Actions ──────────────────────────────────────────────────────────────
+    document.getElementById('start-btn').addEventListener('click', async () => {
+      try {
+        const res = await fetch(`${API}/rooms/${roomId}/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId }),
+        });
+        const data = await res.json();
+        if (!res.ok) showError(data.message || 'Failed to start game.');
+      } catch (e) {
+        showError(e.message);
+      }
+    });
+
+    document.getElementById('save-settings-btn').addEventListener('click', async () => {
+      const settings = {
+        rounds: parseInt(document.getElementById('set-rounds').value),
+        drawTime: parseInt(document.getElementById('set-drawtime').value),
+        wordOptions: parseInt(document.getElementById('set-wordoptions').value),
+      };
+      try {
+        const res = await fetch(`${API}/rooms/${roomId}/settings`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId, settings }),
+        });
+        const data = await res.json();
+        const msgEl = document.getElementById('settings-msg');
+        if (!res.ok) { msgEl.textContent = data.message || 'Failed to save.'; }
+        else { msgEl.textContent = 'Saved!'; }
+        msgEl.classList.remove('hidden');
+        setTimeout(() => msgEl.classList.add('hidden'), 2000);
+      } catch (e) {
+        showError(e.message);
+      }
+    });
+
+    document.getElementById('leave-btn').addEventListener('click', async () => {
+      if (socket) socket.emit('leaveCurrentRoom', { roomId }, () => {});
+      await fetch(`${API}/rooms/${roomId}/leave`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId }),
+      }).catch(() => {});
+      sessionStorage.removeItem('roomId');
+      window.location.href = 'lobby.html';
+    });
+
+    function sendChat() {
+      const input = document.getElementById('chat-input');
+      const msg = input.value.trim();
+      if (!msg) return;
+      socket.emit('sendChatMessage', {
+        roomId, roundId: null,
+        message: msg, messageType: 'player_chat',
+        vectorTimestamp: {}, clientTimestamp: Date.now(),
+      }, () => {});
+      input.value = '';
+    }
+
+    document.getElementById('chat-send-btn').addEventListener('click', sendChat);
+    document.getElementById('chat-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') sendChat();
+    });
+
+    initSocket();
+  </script>
+</body>
+</html>
