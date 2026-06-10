@@ -1,4 +1,4 @@
-# Doodle Guessr — Multiplayer Drawing Game
+# Doodle Guessr : Multiplayer Drawing Game
 
 A real-time multiplayer drawing and guessing game. Players take turns drawing a chosen word while others race to guess it in the chat. Made with a Distributed Systems approach.
 
